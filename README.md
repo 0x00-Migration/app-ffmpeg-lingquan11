@@ -1,28 +1,36 @@
-# FFmpeg for Dopame OS
+# FFmpeg 视频工具（Dopame OS 迁移）
 
-This app adapts the existing upload/job/progress prototype to the ffmpeg project card.
+把本地视频处理工具 FFmpeg 迁移为 Dopame OS 独立应用：浏览器里选文件，后端调用随包的 FFmpeg 二进制完成处理，不依赖系统预装。
 
-## Core functions
+## 原项目
 
-- Select a local video or audio file and inspect duration, resolution, and codecs with `ffprobe`.
-- Convert to MP4, WebM, or MKV with live progress and inline playback.
-- Cut a segment by start and end seconds.
-- Extract an MP3 audio track.
+- 上游：FFmpeg（https://ffmpeg.org），版本 7.0.2
+- 许可证：GPL v3（随包二进制为 johnvansickle.com 的 Linux x86_64 静态构建，许可证全文见 `vendor/ffmpeg/` 内附带文件）
+- 本仓库只写适配层：`server.js`（后端服务）、`index.html`（单页界面），不修改 FFmpeg 本体，无补丁
 
-The backend resolves `FFMPEG_PATH` and `FFPROBE_PATH` first, then `vendor/ffmpeg/ffmpeg` and `vendor/ffmpeg/ffprobe`, then the host PATH. The Linux x86_64 binaries supplied for the final Dopame package belong in `vendor/ffmpeg/` and must keep their executable bit.
+## 随包内容与通信
 
-## Local verification
+- `vendor/ffmpeg/ffmpeg`、`vendor/ffmpeg/ffprobe`：Linux x86_64 静态二进制，随应用打包，须保留可执行位
+- 后端 `server.js` 由 acdev 在本机以 Bun 拉起，前端通过相对路径调用 `/api/probe`、`/api/jobs`、`/result/<id>`，不访问任何站外服务
+- 上传文件只存应用私有数据目录下的临时任务文件夹，处理完即删源文件；本地调试可用环境变量 `FFMPEG_PATH`、`FFPROBE_PATH` 指向其他位置的二进制
 
-```sh
-bun install
-acdev doctor
-acdev check --platform linux
-acdev build
-acdev dev --headless
-```
+## 核心功能验证步骤
 
-Use a representative media file to verify all four core functions. If ffmpeg is installed elsewhere locally, set `FFMPEG_PATH` and `FFPROBE_PATH` before starting the backend.
+1. 读信息：选择一个视频文件，界面显示时长、分辨率、音视频编码（ffprobe 读取）
+2. 转码：处理方式选「转码格式」，输出 MP4 / WebM / MKV 任选其一，进度条走完后可预览并下载结果（MP4/MKV 用 H.264+AAC，WebM 用 VP9+Opus）
+3. 剪辑：选「按时间剪辑」，填起止秒数，结果为该时间段的视频
+4. 抽音轨：选「抽取 MP3 音轨」，结果为 MP3 文件，可播放可下载
 
-## Upstream and prototype
+## 新功能
 
-The repository began from the Star Hunter app template. The job state machine and polling progress UI reuse the local command-line prototype in `预备工作/命令行原型`, replacing its demo worker with ffprobe and ffmpeg processes.
+- 处理进度实时显示（解析 ffmpeg `-progress` 输出）
+- 结果文件在页面内直接预览
+
+## 总管（Dopame 管家）
+
+- 总管可操作：界面按核心功能清单组织（选文件→读信息→选处理方式→开始处理→下载结果），控件均为原生表单元素，可被总管定位操作
+- 总管可调用：待 acdev 发布支持 actions 声明的版本后补声明，当前版本先保证界面可操作
+
+## AI 工具使用说明
+
+本项目使用 Codex 完成初版代码框架，Muse 接管后补齐后端任务逻辑（转码参数构建、任务状态与进度）、重写前端交互（提交、轮询、预览、下载）并完成推送前核验。所有功能逻辑均在本仓库内实现。

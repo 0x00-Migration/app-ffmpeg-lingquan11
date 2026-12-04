@@ -1,7 +1,6 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import page from './page.js';
 
 const jobs = new Map();
 const limit = 512 * 1024 * 1024;
@@ -14,13 +13,15 @@ function json(data, init = {}) { return Response.json(data, { headers: { 'Cache-
 function safeName(name) { return (name || 'input video').replace(/[^\w. -]/g, '_').slice(0, 80); }
 function number(value, fallback = 0) { const n = Number(value); return Number.isFinite(n) ? n : fallback; }
 
-async function spawn(command, args, options = {}) {
-  const child = Bun.spawn([command, ...args], { stdin: options.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe' });
+async function spawn(command, args) {
+  const child = Bun.spawn([command, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const stdout = await new Response(child.stdout).text();
   const stderr = await new Response(child.stderr).text();
   const code = await child.exited;
   return { code, stdout, stderr };
 }
+
+function formatDuration(value) { if (!value) return '—'; const total = Math.round(value); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; }
 
 async function probe(input) {
   const result = await spawn(ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=index,codec_type,codec_name,width,height', '-of', 'json', input]);
@@ -39,22 +40,33 @@ async function probe(input) {
     codec: [video?.codec_name, audio?.codec_name].filter(Boolean).join(' / ') || '—',
   };
 }
-function formatDuration(value) { if (!value) return '—'; const total = Math.round(value); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; }
+
 function mimeFor(ext) { return { mp4: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', mp3: 'audio/mpeg' }[ext] || 'application/octet-stream'; }
 function outputExt(operation, format) { return operation === 'extract' ? 'mp3' : format || 'mp4'; }
 
-async function runJob(job, source, output, operation, format, start, end) {
+function codecArgs(format) {
+  if (format === 'webm') return ['-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '32', '-deadline', 'good', '-c:a', 'libopus'];
+  return ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac'];
+}
+
+function buildArgs(job, source, output) {
+  const args = ['-hide_banner', '-y'];
+  if (job.operation === 'clip') {
+    args.push('-ss', String(job.start), '-i', source, '-t', String(job.end - job.start), ...codecArgs(job.format));
+  } else if (job.operation === 'extract') {
+    args.push('-i', source, '-vn', '-c:a', 'libmp3lame', '-q:a', '2');
+  } else {
+    args.push('-i', source, ...codecArgs(job.format));
+    if (job.format === 'mp4') args.push('-movflags', '+faststart');
+  }
+  args.push('-progress', 'pipe:1', '-nostats', output);
+  return args;
+}
+
+async function runJob(job, source, output) {
   try {
-    const duration = job.meta?.duration || 0;
-    let args;
-    if (operation === 'convert') {
-      args = ['-y', '-i', source, '-progress', 'pipe:1', '-nostats', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', output];
-    } else if (operation === 'clip') {
-      args = ['-y', '-ss', String(start), '-to', String(end), '-i', source, '-progress', 'pipe:1', '-nostats', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', output];
-    } else {
-      args = ['-y', '-i', source, '-progress', 'pipe:1', '-nostats', '-vn', '-c:a', 'libmp3lame', '-q:a', '2', output];
-    }
-    const child = Bun.spawn([ffmpeg, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const total = job.operation === 'clip' ? job.end - job.start : job.meta?.duration || 0;
+    const child = Bun.spawn([ffmpeg, ...buildArgs(job, source, output)], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     const stderrPromise = new Response(child.stderr).text();
     const stream = child.stdout.pipeThrough(new TextDecoderStream());
     let pending = '';
@@ -63,13 +75,14 @@ async function runJob(job, source, output, operation, format, start, end) {
       pending = lines.pop() || '';
       for (const line of lines) {
         const match = /^out_time_ms=(\d+)/.exec(line);
-        if (match && duration) job.progress = Math.max(job.progress, Math.min(99, Math.round(Number(match[1]) / 1000000 / duration * 100)));
+        if (match && total > 0) job.progress = Math.min(99, Math.floor(Number(match[1]) / 1e6 / total * 100));
       }
     }
     const stderr = await stderrPromise;
     const code = await child.exited;
     if (code !== 0 || !(await Bun.file(output).exists())) throw new Error(stderr.trim().split('\n').at(-1) || 'ffmpeg 转码失败');
-    Object.assign(job, { state: 'done', progress: 100, result: `/result/${job.id}`, outputName: safeName(job.inputName) + '.' + outputExt(operation, format), mime: mimeFor(outputExt(operation, format)) });
+    job.progress = 100;
+    job.state = 'done';
   } catch (error) {
     job.state = 'failed'; job.error = error.message;
   } finally { await rm(source, { force: true }).catch(() => {}); }
@@ -85,7 +98,7 @@ async function saveUpload(request, id) {
 
 export default { async fetch(request) {
   const url = new URL(request.url);
-  if (request.method === 'GET' && url.pathname === '/') return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  if (request.method === 'GET' && url.pathname === '/') return new Response(Bun.file(join(import.meta.dir, 'index.html')), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   if (request.method === 'POST' && url.pathname === '/api/probe') {
     const id = randomUUID();
     try { const { source } = await saveUpload(request, id); const metadata = await probe(source); await rm(join(storage, id), { recursive: true, force: true }); return json(metadata); }
@@ -97,12 +110,15 @@ export default { async fetch(request) {
       const { directory, source } = await saveUpload(request, id); const metaHeader = request.headers.get('x-meta'); const meta = metaHeader ? JSON.parse(metaHeader) : {};
       const start = number(request.headers.get('x-start')); const end = number(request.headers.get('x-end'), meta.duration);
       if (operation === 'clip' && (start < 0 || end <= start || (meta.duration && end > meta.duration + 0.1))) throw new Error('剪辑起止时间无效');
-      const output = join(directory, 'result.' + outputExt(operation, format)); const job = { id, state: 'running', progress: 0, operation, format, inputName: request.headers.get('x-file-name') || 'video', meta, error: null };
-      jobs.set(id, job); void runJob(job, source, output, operation, format, start, end); return json({ id }, { status: 202 });
+      const ext = outputExt(operation, format);
+      const base = safeName(request.headers.get('x-file-name') || 'video').replace(/\.[^.]*$/, '');
+      const job = { id, state: 'running', progress: 0, operation, format, start, end, meta, mime: mimeFor(ext), outputName: `${base}.${ext}`, error: null };
+      const output = join(directory, 'result.' + ext);
+      jobs.set(id, job); void runJob(job, source, output); return json({ id }, { status: 202 });
     } catch (error) { await rm(join(storage, id), { recursive: true, force: true }).catch(() => {}); return json({ error: error.message }, { status: 400 }); }
   }
   const status = /^\/api\/jobs\/([a-f0-9-]+)$/.exec(url.pathname);
-  if (request.method === 'GET' && status && jobs.has(status[1])) return json(jobs.get(status[1]));
+  if (request.method === 'GET' && status && jobs.has(status[1])) { const j = jobs.get(status[1]); return json({ id: j.id, state: j.state, progress: j.progress, operation: j.operation, format: j.format, outputName: j.outputName, error: j.error }); }
   const result = /^\/result\/([a-f0-9-]+)$/.exec(url.pathname);
   if (request.method === 'GET' && result && jobs.get(result[1])?.state === 'done') {
     const job = jobs.get(result[1]); const ext = outputExt(job.operation, job.format); const file = Bun.file(join(storage, result[1], 'result.' + ext));

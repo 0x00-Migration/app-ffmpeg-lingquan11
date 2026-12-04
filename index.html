@@ -1,22 +1,143 @@
 <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="color-scheme" content="light dark" />
-    <title>My App</title>
-    <style>
-      :root { color-scheme: light dark }
-      body { margin: 0; padding: 32px; font: 15px/1.5 system-ui, sans-serif; color: #1f1d26; background: #f6f5fa }
-      h1 { margin: 0 0 8px; font-size: 22px }
-      @media (prefers-color-scheme: dark) {
-        body { color: #e8e6f0; background: #1f1d26 }
-      }
-    </style>
-  </head>
-  <body>
-    <h1>My App</h1>
-    <p data-i18n="intro"></p>
-    <p id="status"></p>
-    <script type="module" src="./src/main.js"></script>
-  </body>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>FFmpeg 视频工具</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { margin: 0; padding: 28px 34px; background: #f6f5fa; color: #1f1d26; }
+  @media (prefers-color-scheme: dark) { body { background: #1f1d26; color: #e8e6f0; } .card { background: #2a2735 !important; border-color: #453f5c !important; } }
+  h1 { font-size: 22px; margin: 0 0 18px; }
+  .card { background: #fff; border: 1px solid #e2e0ec; border-radius: 12px; padding: 18px; margin-bottom: 16px; max-width: 640px; }
+  label { display: block; font-size: 13px; font-weight: 650; margin: 12px 0 6px; }
+  label:first-child { margin-top: 0; }
+  select, input[type="number"] { font: inherit; padding: 8px 10px; border: 1px solid #c9c5da; border-radius: 8px; background: transparent; color: inherit; }
+  button { font: inherit; font-weight: 650; border: 0; border-radius: 9px; padding: 10px 18px; background: #3457d5; color: #fff; cursor: pointer; margin-top: 16px; }
+  button:disabled { opacity: .45; cursor: default; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
+  .grid b { display: block; font-size: 12px; opacity: .65; margin-bottom: 3px; }
+  .hidden { display: none !important; }
+  #status { min-height: 20px; font-size: 13px; opacity: .85; }
+  progress { width: 100%; height: 14px; margin-top: 12px; }
+  video { width: 100%; max-height: 360px; margin-top: 12px; background: #000; border-radius: 8px; }
+  a.download { display: inline-block; margin-top: 10px; font-weight: 650; }
+</style>
+</head>
+<body>
+<main>
+  <h1>FFmpeg 视频工具</h1>
+  <section class="card">
+    <label for="file">选择视频文件</label>
+    <input id="file" type="file" accept="video/*,audio/*">
+    <p id="fileStatus">尚未选择文件</p>
+    <div id="info" class="grid hidden">
+      <div><b>时长</b><span id="duration">—</span></div>
+      <div><b>分辨率</b><span id="resolution">—</span></div>
+      <div><b>编码</b><span id="codec">—</span></div>
+    </div>
+  </section>
+  <section class="card">
+    <label for="operation">处理方式</label>
+    <select id="operation">
+      <option value="convert">转码格式</option>
+      <option value="clip">按时间剪辑</option>
+      <option value="extract">抽取 MP3 音轨</option>
+    </select>
+    <div id="formatRow">
+      <label for="format">输出格式</label>
+      <select id="format">
+        <option value="mp4">MP4</option>
+        <option value="webm">WebM</option>
+        <option value="mkv">MKV</option>
+      </select>
+    </div>
+    <div id="clipFields" class="hidden">
+      <label for="start">起始时间（秒）</label>
+      <input id="start" type="number" min="0" step="0.1" value="0">
+      <label for="end">结束时间（秒）</label>
+      <input id="end" type="number" min="0.1" step="0.1" value="10">
+    </div>
+    <button id="run" disabled>开始处理</button>
+    <p id="status" role="status"></p>
+    <progress id="bar" class="hidden" max="100" value="0"></progress>
+    <div id="result" class="hidden">
+      <video id="player" controls></video>
+      <a id="download" class="download" href="#" download>下载结果文件</a>
+    </div>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const fileEl = $('file'), statusEl = $('status'), fileStatusEl = $('fileStatus');
+  const opEl = $('operation'), formatEl = $('format'), runEl = $('run');
+  let meta = null, selected = null;
+
+  function sync() {
+    const clip = opEl.value === 'clip', extract = opEl.value === 'extract';
+    $('clipFields').classList.toggle('hidden', !clip);
+    $('formatRow').classList.toggle('hidden', extract);
+  }
+  opEl.onchange = sync; sync();
+
+  fileEl.onchange = async () => {
+    selected = fileEl.files[0]; meta = null;
+    if (!selected) return;
+    runEl.disabled = true; fileStatusEl.textContent = '正在读取媒体信息…';
+    try {
+      const r = await fetch('/api/probe', { method: 'POST', body: selected, headers: { 'x-file-name': selected.name } });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || 'ffprobe 读取失败');
+      meta = data;
+      $('duration').textContent = data.durationText;
+      $('resolution').textContent = data.resolution;
+      $('codec').textContent = data.codec;
+      $('info').classList.remove('hidden');
+      if (Number($('end').value) > data.duration) $('end').value = Math.floor(data.duration);
+      fileStatusEl.textContent = '已读取媒体信息';
+      runEl.disabled = false;
+    } catch (e) { fileStatusEl.textContent = e.message; }
+  };
+
+  runEl.onclick = async () => {
+    if (!selected || !meta) return;
+    runEl.disabled = true;
+    $('result').classList.add('hidden');
+    $('bar').classList.remove('hidden'); $('bar').value = 0;
+    statusEl.textContent = '正在处理…';
+    try {
+      const headers = {
+        'x-file-name': selected.name,
+        'x-operation': opEl.value,
+        'x-format': formatEl.value,
+        'x-start': $('start').value,
+        'x-end': $('end').value,
+        'x-meta': JSON.stringify(meta),
+      };
+      const r = await fetch('/api/jobs', { method: 'POST', body: selected, headers });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || '提交失败');
+      const timer = setInterval(async () => {
+        try {
+          const s = await (await fetch('/api/jobs/' + data.id)).json();
+          $('bar').value = s.progress || 0;
+          if (s.state === 'done') {
+            clearInterval(timer);
+            statusEl.textContent = '处理完成';
+            const url = '/result/' + data.id;
+            $('player').src = url;
+            const dl = $('download'); dl.href = url; dl.setAttribute('download', s.outputName || 'result');
+            $('result').classList.remove('hidden');
+            runEl.disabled = false;
+          } else if (s.state === 'failed') {
+            clearInterval(timer);
+            statusEl.textContent = '处理失败：' + (s.error || '未知错误');
+            runEl.disabled = false;
+          }
+        } catch { /* 网络抖动时继续轮询 */ }
+      }, 1000);
+    } catch (e) { statusEl.textContent = e.message; runEl.disabled = false; }
+  };
+</script>
+</body>
 </html>
