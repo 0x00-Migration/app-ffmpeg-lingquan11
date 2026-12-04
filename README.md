@@ -5,12 +5,12 @@
 ## 原项目
 
 - 上游：FFmpeg（https://ffmpeg.org），版本 7.0.2
-- 许可证：GPL v3（随包二进制为 johnvansickle.com 的 Linux x86_64 静态构建，许可证全文见 `vendor/ffmpeg/` 内附带文件）
+- 许可证：GPL v3（随包二进制为 johnvansickle.com 的 Linux x86_64 静态构建，许可证全文见 `public/bin/` 内附带文件）
 - 本仓库只写适配层：`server.js`（后端服务）、`index.html`（单页界面），不修改 FFmpeg 本体，无补丁
 
 ## 随包内容与通信
 
-- `vendor/ffmpeg/ffmpeg`、`vendor/ffmpeg/ffprobe`：Linux x86_64 静态二进制，随应用打包，须保留可执行位
+- `public/bin/ffmpeg`、`public/bin/ffprobe`：Linux x86_64 静态二进制，打包时由 acdev 复制进应用包，须保留可执行位；后端按「打包后 web/bin → 项目 public/bin」的顺序定位
 - 后端 `server.js` 由 acdev 在本机以 Bun 拉起，前端通过相对路径调用 `/api/probe`、`/api/jobs`、`/result/<id>`，不访问任何站外服务
 - 上传文件只存应用私有数据目录下的临时任务文件夹，处理完即删源文件；本地调试可用环境变量 `FFMPEG_PATH`、`FFPROBE_PATH` 指向其他位置的二进制
 

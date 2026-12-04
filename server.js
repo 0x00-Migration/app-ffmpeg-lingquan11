@@ -1,13 +1,17 @@
 import { mkdir, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const jobs = new Map();
 const limit = 512 * 1024 * 1024;
 const storage = join(process.env.ACDE_APP_DATA ?? join(import.meta.dir, '.ffmpeg-data'), 'jobs');
-const bundled = join(import.meta.dir, 'vendor', 'ffmpeg');
-const ffmpeg = process.env.FFMPEG_PATH || join(bundled, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-const ffprobe = process.env.FFPROBE_PATH || join(bundled, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+const exeName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+const probeName = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
+const binCandidates = [join(import.meta.dir, '..', 'web', 'bin'), join(import.meta.dir, 'public', 'bin'), join(import.meta.dir, 'vendor', 'ffmpeg')];
+const binDir = binCandidates.find(dir => existsSync(join(dir, exeName))) ?? binCandidates[0];
+const ffmpeg = process.env.FFMPEG_PATH || join(binDir, exeName);
+const ffprobe = process.env.FFPROBE_PATH || join(binDir, probeName);
 
 function json(data, init = {}) { return Response.json(data, { headers: { 'Cache-Control': 'no-store' }, ...init }); }
 function safeName(name) { return (name || 'input video').replace(/[^\w. -]/g, '_').slice(0, 80); }
